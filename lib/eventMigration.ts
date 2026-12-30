@@ -76,7 +76,7 @@ export async function migrateLegacySale(): Promise<string> {
     const event: SaleEvent = {
       id: LEGACY_EVENT_ID,
       name: saleInfo.title || "LOV Plate Sale",
-      status: "active",
+      status: "draft",
       menu,
       saleInfo,
       createdAt: now,
@@ -149,12 +149,40 @@ export async function migrateLegacySale(): Promise<string> {
     await batch.commit();
   }
 
-  // Record successful completion on the event.
-  await updateDoc(eventRef, {
-    migrationCompletedAt: Date.now(),
-    migrationSource: "V2",
-    updatedAt: Date.now(),
-  });
+ // Record successful completion on the event.
+await updateDoc(eventRef, {
+  status: "active",
+  migrationCompletedAt: Date.now(),
+  migrationSource: "V2",
+  updatedAt: Date.now(),
+});
 
   return LEGACY_EVENT_ID;
+}
+export async function previewLegacySaleMigration() {
+  const eventRef = doc(db, EVENTS_COLLECTION, LEGACY_EVENT_ID);
+
+  const [menu, saleInfo, legacyOrders, existingEvent] =
+    await Promise.all([
+      getDoc(doc(db, LEGACY_SETTINGS_COLLECTION, "menu")),
+      getDoc(doc(db, LEGACY_SETTINGS_COLLECTION, "saleInfo")),
+      getDocs(collection(db, LEGACY_ORDERS_COLLECTION)),
+      getDoc(eventRef),
+    ]);
+
+  const existingOrders = await getDocs(
+    collection(db, EVENTS_COLLECTION, LEGACY_EVENT_ID, "orders")
+  );
+
+  return {
+    ready: menu.exists() && saleInfo.exists(),
+    legacyOrderCount: legacyOrders.size,
+    alreadyMigratedCount: existingOrders.size,
+    remainingToCopy: legacyOrders.docs.filter(
+      (order) => !existingOrders.docs.some(
+        (existing) => existing.id === order.id
+      )
+    ).length,
+    eventAlreadyExists: existingEvent.exists(),
+  };
 }
