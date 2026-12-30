@@ -26,6 +26,7 @@ import {
 
 const LEGACY_EVENT_ID = "legacy-lov-plate-sale";
 const BATCH_LIMIT = 450;
+const MIGRATION_TIMESTAMP = 0;
 
 export async function migrateLegacySale(): Promise<string> {
   const eventRef = doc(db, EVENTS_COLLECTION, LEGACY_EVENT_ID);
@@ -55,16 +56,21 @@ export async function migrateLegacySale(): Promise<string> {
 
   const existingEventSnapshot = await getDoc(eventRef);
 
-  const now = Date.now();
-
   // Create the event only if it does not already exist.
   if (!existingEventSnapshot.exists()) {
     const normalizedOrders = legacyOrdersSnapshot.docs.map(
-      (orderDoc, index) =>
-        normalizeOrder(
-          { ...orderDoc.data(), id: orderDoc.id },
+      (orderDoc, index) => {
+        const rawData = orderDoc.data();
+
+        return normalizeOrder(
+          {
+            ...rawData,
+            id: orderDoc.id,
+            createdAt: rawData.createdAt ?? MIGRATION_TIMESTAMP,
+          },
           101 + index
-        )
+        );
+      }
     );
 
     const nextOrderNumber =
@@ -72,6 +78,8 @@ export async function migrateLegacySale(): Promise<string> {
         100,
         ...normalizedOrders.map((order) => order.orderNumber)
       ) + 1;
+
+    const now = Date.now();
 
     const event: SaleEvent = {
       id: LEGACY_EVENT_ID,
@@ -81,7 +89,6 @@ export async function migrateLegacySale(): Promise<string> {
       saleInfo,
       createdAt: now,
       updatedAt: now,
-      startedAt: now,
       nextOrderNumber,
     };
 
@@ -108,7 +115,11 @@ export async function migrateLegacySale(): Promise<string> {
       const rawData = orderDoc.data();
 
       const normalized = normalizeOrder(
-        { ...rawData, id: orderDoc.id },
+        {
+          ...rawData,
+          id: orderDoc.id,
+          createdAt: rawData.createdAt ?? MIGRATION_TIMESTAMP,
+        },
         101 + index
       );
 
@@ -149,16 +160,16 @@ export async function migrateLegacySale(): Promise<string> {
     await batch.commit();
   }
 
- // Record successful completion on the event.
-await updateDoc(eventRef, {
-  status: "active",
-  migrationCompletedAt: Date.now(),
-  migrationSource: "V2",
-  updatedAt: Date.now(),
-});
+  // Record migration completion without activating the sale.
+  await updateDoc(eventRef, {
+    migrationCompletedAt: Date.now(),
+    migrationSource: "V2",
+    updatedAt: Date.now(),
+  });
 
   return LEGACY_EVENT_ID;
 }
+
 export async function previewLegacySaleMigration() {
   const eventRef = doc(db, EVENTS_COLLECTION, LEGACY_EVENT_ID);
 

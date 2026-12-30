@@ -1,6 +1,7 @@
+
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { initializeApp, getApps, getApp } from "firebase/app";
 import {
@@ -11,19 +12,23 @@ import {
 } from "firebase/auth";
 import {
   getFirestore,
-  doc,
+  collection,
   onSnapshot,
-  setDoc,
 } from "firebase/firestore";
 import {
   Utensils,
   MapPin,
   DollarSign,
-  ClipboardList,
+  CalendarDays,
+  Phone,
   ArrowRight,
+  Clock,
+  CheckCircle2,
+  Info,
+  ChefHat,
 } from "lucide-react";
 
-// --- FIREBASE INITIALIZATION ---
+// FIREBASE INITIALIZATION
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
   authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
@@ -37,7 +42,7 @@ const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 const auth = getAuth(app);
 const db = getFirestore(app);
 
-// --- TYPES ---
+// TYPES
 interface PlateTierOption {
   id: string;
   name: string;
@@ -56,6 +61,11 @@ interface MenuData {
   drinks: string[];
   soldOut?: string[];
   plateOptions?: PlateTierOption[];
+  pricing?: {
+    extraMeatPrice: number;
+    extraSidePrice: number;
+    defaultUpchargePrice: number;
+  };
 }
 
 interface SaleInfo {
@@ -65,6 +75,17 @@ interface SaleInfo {
   contact: string;
   paymentMethods: string;
   note: string;
+}
+
+interface SaleEvent {
+  id: string;
+  name: string;
+  status: "draft" | "active" | "closed" | "archived";
+  menu: MenuData;
+  saleInfo: SaleInfo;
+  createdAt: number;
+  updatedAt: number;
+  startedAt?: number;
 }
 
 const DEFAULT_PLATE_OPTIONS: PlateTierOption[] = [
@@ -88,18 +109,11 @@ const DEFAULT_PLATE_OPTIONS: PlateTierOption[] = [
 ];
 
 const DEFAULT_MENU: MenuData = {
-  meats: ["Ham", "Baked Turkey Wings", "Baked Chicken", "None (Veggie Plate)"],
-  sides: [
-    "Dressing",
-    "Baked Mac n Cheese",
-    "Candied Yams",
-    "Green Beans",
-    "Rice",
-    "Collards",
-  ],
-  breads: ["Roll", "Cornbread", "No Bread"],
-  desserts: ["Chef's Choice", "Cake Slice", "No Dessert"],
-  drinks: ["Bottled Water", "Soda", "No Drink"],
+  meats: [],
+  sides: [],
+  breads: [],
+  desserts: [],
+  drinks: [],
   soldOut: [],
   plateOptions: DEFAULT_PLATE_OPTIONS,
 };
@@ -107,287 +121,522 @@ const DEFAULT_MENU: MenuData = {
 const DEFAULT_SALE_INFO: SaleInfo = {
   title: "LOV Plate Sale",
   dateTime: "",
-  location: "Pickup Only",
-  contact: "Text or Call to Confirm Orders",
+  location: "Local Pickup Only",
+  contact: "",
   paymentMethods: "Cash • Cash App • Zelle",
   note: "",
 };
+
+const MENU_CATEGORIES = [
+  { key: "meats" as const, label: "Meats", color: "rose" },
+  { key: "sides" as const, label: "Sides", color: "emerald" },
+  { key: "breads" as const, label: "Bread", color: "amber" },
+  { key: "desserts" as const, label: "Desserts", color: "purple" },
+  { key: "drinks" as const, label: "Drinks", color: "blue" },
+];
+
+function formatMoney(amount: number) {
+  return `$${Number(amount || 0).toFixed(2)}`;
+}
 
 export default function TeamPlateSaleHome() {
   const [user, setUser] = useState<User | null>(null);
   const [menu, setMenu] = useState<MenuData>(DEFAULT_MENU);
   const [saleInfo, setSaleInfo] = useState<SaleInfo>(DEFAULT_SALE_INFO);
+  const [activeEvent, setActiveEvent] = useState<SaleEvent | null>(null);
+  const [loading, setLoading] = useState(true);
 
+  // AUTHENTICATION
   useEffect(() => {
-    signInAnonymously(auth).catch((err) => console.error("Auth error:", err));
-    const unsub = onAuthStateChanged(auth, (u) => setUser(u));
-    return () => unsub();
+    signInAnonymously(auth).catch((err) =>
+      console.error("Authentication error:", err)
+    );
+
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+    });
+
+    return () => unsubscribe();
   }, []);
 
+  // LOAD THE CURRENT V3 SALE
   useEffect(() => {
     if (!user) return;
 
-    const unsubMenu = onSnapshot(doc(db, "settings", "menu"), (snap) => {
-      if (snap.exists()) {
-        const data = snap.data() as MenuData;
-        setMenu({
-          ...data,
-          plateOptions:
-            data.plateOptions && data.plateOptions.length > 0
-              ? data.plateOptions
-              : DEFAULT_PLATE_OPTIONS,
-        });
-      }
-    });
+    const eventsRef = collection(db, "events");
 
-    const unsubInfo = onSnapshot(doc(db, "settings", "saleInfo"), async (snap) => {
-      if (snap.exists()) {
-        const info = snap.data() as SaleInfo;
-        const needsLocationUpdate = info.location?.toLowerCase().includes("delivery");
-        const needsTitleUpdate =
-          info.title === "LOV, Plate Sale" || info.title === "Family Plate Sale";
-        const needsDateRemoval = info.dateTime?.includes("Saturday");
+    const unsubscribe = onSnapshot(
+      eventsRef,
+      (snapshot) => {
+        const loadedEvents = snapshot.docs.map((eventDoc) => ({
+          ...eventDoc.data(),
+          id: eventDoc.id,
+        })) as SaleEvent[];
 
-        if (needsLocationUpdate || needsTitleUpdate || needsDateRemoval) {
-          const updated: SaleInfo = {
-            ...info,
-            title: needsTitleUpdate ? "LOV Plate Sale" : info.title,
-            location: needsLocationUpdate ? "Pickup Only" : info.location,
-            dateTime: needsDateRemoval ? "" : info.dateTime,
-          };
-          await setDoc(doc(db, "settings", "saleInfo"), updated);
-          setSaleInfo(updated);
+        const currentSale =
+          loadedEvents
+            .filter((event) => event.status === "active")
+            .sort(
+              (a, b) =>
+                (b.startedAt || b.updatedAt || 0) -
+                (a.startedAt || a.updatedAt || 0)
+            )[0] || null;
+
+        setActiveEvent(currentSale);
+
+        if (currentSale) {
+          const eventMenu = currentSale.menu || DEFAULT_MENU;
+
+          setMenu({
+            ...DEFAULT_MENU,
+            ...eventMenu,
+            meats: eventMenu.meats || [],
+            sides: eventMenu.sides || [],
+            breads: eventMenu.breads || [],
+            desserts: eventMenu.desserts || [],
+            drinks: eventMenu.drinks || [],
+            soldOut: eventMenu.soldOut || [],
+            plateOptions:
+              eventMenu.plateOptions &&
+              eventMenu.plateOptions.length > 0
+                ? eventMenu.plateOptions
+                : DEFAULT_PLATE_OPTIONS,
+            pricing: {
+              extraMeatPrice:
+                eventMenu.pricing?.extraMeatPrice ?? 1,
+              extraSidePrice:
+                eventMenu.pricing?.extraSidePrice ?? 1,
+              defaultUpchargePrice:
+                eventMenu.pricing?.defaultUpchargePrice ?? 1,
+            },
+          });
+
+          setSaleInfo({
+            ...DEFAULT_SALE_INFO,
+            ...currentSale.saleInfo,
+          });
         } else {
-          setSaleInfo(info);
+          setMenu(DEFAULT_MENU);
+          setSaleInfo(DEFAULT_SALE_INFO);
         }
-      }
-    });
 
-    return () => {
-      unsubMenu();
-      unsubInfo();
-    };
+        setLoading(false);
+      },
+      (error) => {
+        console.error("Unable to load current sale:", error);
+        setLoading(false);
+      }
+    );
+
+    return () => unsubscribe();
   }, [user]);
 
   const soldOutList = menu.soldOut || [];
-  const plateOptions = menu.plateOptions || DEFAULT_PLATE_OPTIONS;
+  const plateOptions = menu.plateOptions || [];
+
+  const hasMenuItems = MENU_CATEGORIES.some(
+    ({ key }) => menu[key]?.length > 0
+  );
+
+  // LOADING SCREEN
+  if (!user || loading) {
+    return (
+      <div className="min-h-screen bg-stone-950 text-white flex items-center justify-center">
+        <div className="text-center space-y-3">
+          <Utensils className="w-9 h-9 text-amber-400 mx-auto animate-pulse" />
+          <p className="text-sm font-semibold text-stone-300">
+            Preparing something good...
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-stone-50 text-stone-900 pb-16">
-      {/* TOP BAR */}
-      <nav className="bg-rose-950 text-rose-100 border-b border-rose-900/70">
-        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between">
-          <div className="flex items-center gap-2 font-bold text-sm tracking-wide">
-            <Utensils className="w-4 h-4 text-amber-300" />
-            <span>{saleInfo.title}</span>
+    <div className="min-h-screen bg-stone-50 text-stone-900">
+      {/* NAVIGATION */}
+      <nav className="bg-rose-950 text-white border-b border-rose-900">
+        <div className="max-w-6xl mx-auto px-5 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Utensils className="w-5 h-5 text-amber-300" />
+            <span className="font-black tracking-wide">
+              LOV Plate Sale
+            </span>
           </div>
 
           <Link
             href="/admin"
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-400 hover:bg-amber-300 text-rose-950 transition"
+            className="text-xs font-semibold text-rose-200 hover:text-white transition"
           >
-            <ClipboardList className="w-3.5 h-3.5" /> Open Order Tracker
+            Staff Access
           </Link>
         </div>
       </nav>
 
-      {/* BURGUNDY WINE HERO WITH FRAMED GRAPHIC */}
-      <header className="bg-gradient-to-br from-rose-950 via-red-950 to-stone-950 text-rose-50">
-        <div className="max-w-5xl mx-auto px-4 py-10 sm:py-12 flex flex-col sm:flex-row items-center justify-center gap-6 sm:gap-8 text-center sm:text-left">
-          <div className="shrink-0 w-28 h-28 sm:w-32 sm:h-32 rounded-2xl overflow-hidden bg-stone-200 border-2 border-amber-300/40 shadow-lg">
-            <img
-              src="/lov-wine.jpeg"
-              alt="Ladies of the Vineyard Wine Graphic"
-              className="w-full h-full object-cover"
-            />
-          </div>
+      {/* WELCOME HERO */}
+      <header className="relative overflow-hidden bg-gradient-to-br from-rose-950 via-red-950 to-stone-950 text-white">
+        <div className="max-w-6xl mx-auto px-5 py-16 sm:py-20">
+          <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] items-center gap-10">
+            <div className="max-w-2xl space-y-6">
+              <div className="inline-flex items-center gap-2 rounded-full border border-amber-300/30 bg-amber-300/10 px-3 py-1.5 text-xs font-bold text-amber-200">
+                <Utensils className="w-4 h-4" />
+                GOOD FOOD. GOOD PEOPLE.
+              </div>
 
-          <div className="space-y-4">
-            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
-              {saleInfo.title}
-            </h1>
+              <div className="space-y-3">
+                <p className="text-sm font-bold uppercase tracking-[0.2em] text-rose-200">
+                  Welcome to
+                </p>
 
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 text-xs sm:text-sm text-rose-100">
-              <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 border border-rose-300/15">
-                <MapPin className="w-4 h-4 text-amber-300" /> {saleInfo.location}
-              </span>
-              <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 border border-rose-300/15">
-                <DollarSign className="w-4 h-4 text-amber-300" />{" "}
-                {saleInfo.paymentMethods}
-              </span>
+                <h1 className="text-4xl sm:text-6xl font-black tracking-tight leading-tight">
+                  LOV Plate Sale
+                </h1>
+
+                <p className="text-lg sm:text-xl text-rose-100 leading-relaxed max-w-xl">
+                  Good food brings people together. We're glad
+                  you're here. Take a look at what's cooking and
+                  see what's available at our current plate sale.
+                </p>
+              </div>
+
+              {activeEvent ? (
+                <div className="flex flex-wrap gap-3 pt-2">
+                  <a
+                    href="#current-menu"
+                    className="inline-flex items-center gap-2 rounded-xl bg-amber-400 hover:bg-amber-300 px-6 py-3.5 text-sm font-extrabold text-rose-950 shadow-lg transition"
+                  >
+                    Explore the Menu
+                    <ArrowRight className="w-4 h-4" />
+                  </a>
+                </div>
+              ) : (
+                <div className="inline-flex items-center gap-2 rounded-xl border border-amber-300/30 bg-black/20 px-4 py-3 text-sm text-amber-100">
+                  <Clock className="w-4 h-4" />
+                  No active sale at the moment. Check back soon!
+                </div>
+              )}
             </div>
 
-            <div>
-              <Link
-                href="/admin"
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-rose-950 font-extrabold text-sm shadow-lg transition"
-              >
-                Manage Orders, Prep Tally & Menu <ArrowRight className="w-4 h-4" />
-              </Link>
+            <div className="mx-auto md:mx-0 w-44 h-44 sm:w-60 sm:h-60 rounded-3xl overflow-hidden border-2 border-amber-300/40 shadow-2xl bg-stone-800">
+              <img
+                src="/lov-wine.jpeg"
+                alt="Ladies of the Vineyard"
+                className="w-full h-full object-cover"
+              />
             </div>
           </div>
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 mt-8 space-y-6">
-        {/* LIVE PLATE PRICING CARDS */}
-        <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {plateOptions.map((option, idx) => (
-            <div
-              key={option.id}
-              className={`bg-white p-5 rounded-2xl shadow-sm ${
-                idx === 0
-                  ? "border-2 border-rose-900/25"
-                  : "border border-stone-200"
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <h2 className="text-lg font-bold text-stone-900">
-                  {option.name}
-                </h2>
-                <span className="text-2xl font-extrabold text-rose-950">
-                  ${option.price}
-                </span>
-              </div>
-              <p className="mt-1.5 text-sm text-stone-600">
-                Includes {option.description}
-              </p>
-            </div>
-          ))}
-        </section>
+      <main className="max-w-6xl mx-auto px-5 py-10 sm:py-14 space-y-12">
+        {!activeEvent ? (
+          <section className="rounded-3xl border border-stone-200 bg-white p-8 sm:p-12 text-center shadow-sm space-y-4">
+            <ChefHat className="w-12 h-12 text-rose-900 mx-auto" />
 
-        {/* COLOR-CODED MENU REFERENCE */}
-        <section className="bg-white p-6 rounded-2xl border border-stone-200 shadow-sm space-y-5">
-          <div className="flex items-center justify-between border-b border-stone-100 pb-3">
-            <h2 className="text-lg font-extrabold text-stone-900">
-              Current Menu Offerings
+            <h2 className="text-2xl sm:text-3xl font-black">
+              We're Between Sales
             </h2>
-            <Link
-              href="/admin"
-              className="text-xs font-bold text-rose-900 hover:underline"
-            >
-              Edit Menu →
-            </Link>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-            <div className="p-3.5 rounded-xl bg-red-50/50 border border-red-200">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-red-700 mb-2">
-                Meats
-              </h3>
-              <div className="flex flex-wrap gap-1.5">
-                {menu.meats.map((item) => {
-                  const isOut = soldOutList.includes(item);
-                  return (
-                    <span
-                      key={item}
-                      className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                        isOut
-                          ? "bg-stone-200 text-stone-500 line-through"
-                          : "bg-red-100 text-red-900"
+            <p className="max-w-xl mx-auto text-stone-600 leading-relaxed">
+              There isn't a plate sale happening right now, but
+              we'd love to see you at the next one. Visit again
+              soon for the latest menu and sale announcements.
+            </p>
+          </section>
+        ) : (
+          <>
+            {/* CURRENT SALE INFORMATION */}
+            <section className="space-y-5">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-xl bg-rose-100 flex items-center justify-center">
+                  <CalendarDays className="w-5 h-5 text-rose-900" />
+                </div>
+
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-wider text-rose-800">
+                    What's Happening
+                  </p>
+                  <h2 className="text-2xl sm:text-3xl font-black">
+                    {activeEvent.name}
+                  </h2>
+                </div>
+              </div>
+
+              {saleInfo.note && (
+                <p className="text-stone-600 leading-relaxed">
+                  {saleInfo.note}
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {saleInfo.dateTime && (
+                  <div className="rounded-2xl bg-white border border-stone-200 p-5 shadow-sm">
+                    <CalendarDays className="w-5 h-5 text-rose-800 mb-3" />
+                    <p className="text-xs font-bold uppercase tracking-wide text-stone-500">
+                      Sale Date & Time
+                    </p>
+                    <p className="font-bold mt-1">
+                      {saleInfo.dateTime}
+                    </p>
+                  </div>
+                )}
+
+                <div className="rounded-2xl bg-white border border-stone-200 p-5 shadow-sm">
+                  <MapPin className="w-5 h-5 text-rose-800 mb-3" />
+                  <p className="text-xs font-bold uppercase tracking-wide text-stone-500">
+                    Pickup
+                  </p>
+                  <p className="font-bold mt-1">
+                    {saleInfo.location || "Local Pickup Only"}
+                  </p>
+                </div>
+
+                <div className="rounded-2xl bg-white border border-stone-200 p-5 shadow-sm">
+                  <DollarSign className="w-5 h-5 text-rose-800 mb-3" />
+                  <p className="text-xs font-bold uppercase tracking-wide text-stone-500">
+                    Accepted Payments
+                  </p>
+                  <p className="font-bold mt-1">
+                    {saleInfo.paymentMethods || "Cash • Cash App • Zelle"}
+                  </p>
+                </div>
+              </div>
+
+              {saleInfo.contact && (
+                <div className="flex items-start gap-3 rounded-2xl bg-rose-50 border border-rose-100 p-4">
+                  <Phone className="w-5 h-5 text-rose-800 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-bold text-rose-950">
+                      Questions or ordering?
+                    </p>
+                    <p className="text-sm text-stone-600 mt-1">
+                      {saleInfo.contact}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* PLATE PRICING */}
+            <section className="space-y-5" id="current-menu">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-rose-800">
+                  Made with care
+                </p>
+                <h2 className="text-2xl sm:text-3xl font-black mt-1">
+                  Plate Options & Pricing
+                </h2>
+                <p className="text-stone-500 mt-2">
+                  Find your favorite and see what's included.
+                </p>
+              </div>
+
+              {plateOptions.length > 0 ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  {plateOptions.map((option, index) => (
+                    <div
+                      key={option.id}
+                      className={`rounded-2xl bg-white p-6 shadow-sm border ${
+                        index === 0
+                          ? "border-rose-300 ring-1 ring-rose-100"
+                          : "border-stone-200"
                       }`}
                     >
-                      {item} {isOut ? "(Sold Out)" : ""}
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
+                      <div className="flex items-start justify-between gap-3">
+                        <h3 className="text-xl font-black">
+                          {option.name}
+                        </h3>
 
-            <div className="p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-700 mb-2">
-                Sides
-              </h3>
-              <div className="flex flex-wrap gap-1.5">
-                {menu.sides.map((item) => {
-                  const isOut = soldOutList.includes(item);
-                  return (
-                    <span
-                      key={item}
-                      className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                        isOut
-                          ? "bg-stone-200 text-stone-500 line-through"
-                          : "bg-emerald-100 text-emerald-900"
-                      }`}
-                    >
-                      {item} {isOut ? "(Sold Out)" : ""}
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
+                        <span className="text-3xl font-black text-rose-950 whitespace-nowrap">
+                          {formatMoney(option.price)}
+                        </span>
+                      </div>
 
-            <div className="p-3.5 rounded-xl bg-orange-50/50 border border-orange-200">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-orange-700 mb-2">
-                Bread
-              </h3>
-              <div className="flex flex-wrap gap-1.5">
-                {menu.breads.map((item) => {
-                  const isOut = soldOutList.includes(item);
-                  return (
-                    <span
-                      key={item}
-                      className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                        isOut
-                          ? "bg-stone-200 text-stone-500 line-through"
-                          : "bg-orange-100 text-orange-900"
-                      }`}
-                    >
-                      {item} {isOut ? "(Sold Out)" : ""}
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
+                      <p className="text-stone-600 mt-3 leading-relaxed">
+                        {option.description}
+                      </p>
 
-            <div className="p-3.5 rounded-xl bg-blue-50/50 border border-blue-200">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-blue-700 mb-2">
-                Drinks
-              </h3>
-              <div className="flex flex-wrap gap-1.5">
-                {menu.drinks.map((item) => {
-                  const isOut = soldOutList.includes(item);
-                  return (
-                    <span
-                      key={item}
-                      className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                        isOut
-                          ? "bg-stone-200 text-stone-500 line-through"
-                          : "bg-blue-100 text-blue-900"
-                      }`}
-                    >
-                      {item} {isOut ? "(Sold Out)" : ""}
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
+                      <div className="mt-5 pt-4 border-t border-stone-100 space-y-2 text-sm text-stone-600">
+                        <p>
+                          <strong className="text-stone-900">
+                            Sides:
+                          </strong>{" "}
+                          Up to {option.maxSides}
+                        </p>
 
-            <div className="p-3.5 rounded-xl bg-purple-50/50 border border-purple-200">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-purple-700 mb-2">
-                Desserts
-              </h3>
-              <div className="flex flex-wrap gap-1.5">
-                {menu.desserts.map((item) => {
-                  const isOut = soldOutList.includes(item);
-                  return (
-                    <span
-                      key={item}
-                      className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                        isOut
-                          ? "bg-stone-200 text-stone-500 line-through"
-                          : "bg-purple-100 text-purple-900"
-                      }`}
-                    >
-                      {item} {isOut ? "(Sold Out)" : ""}
-                    </span>
-                  );
-                })}
+                        {option.veggieMaxSides !== undefined && (
+                          <p>
+                            <strong className="text-stone-900">
+                              Veggie option:
+                            </strong>{" "}
+                            Up to {option.veggieMaxSides} sides
+                          </p>
+                        )}
+
+                        {option.includesExtras && (
+                          <p className="text-emerald-800 font-semibold">
+                            Bread, dessert, and drink included
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-stone-500">
+                  Plate pricing has not been added yet.
+                </p>
+              )}
+
+              {/* ADD-ONS */}
+              {menu.pricing && (
+                <div className="rounded-2xl bg-stone-900 text-white p-5 sm:p-6">
+                  <h3 className="font-bold text-lg mb-3">
+                    Add-On Pricing
+                  </h3>
+
+                  <div className="flex flex-wrap gap-6 text-sm">
+                    <p>
+                      Extra Meat:{" "}
+                      <strong className="text-amber-300">
+                        {formatMoney(menu.pricing.extraMeatPrice)}
+                      </strong>
+                    </p>
+
+                    <p>
+                      Extra Side:{" "}
+                      <strong className="text-amber-300">
+                        {formatMoney(menu.pricing.extraSidePrice)}
+                      </strong>
+                    </p>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* CURRENT FOOD MENU */}
+            <section className="space-y-5">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-rose-800">
+                  Fresh from the kitchen
+                </p>
+                <h2 className="text-2xl sm:text-3xl font-black mt-1">
+                  Current Menu
+                </h2>
+                <p className="text-stone-500 mt-2">
+                  Availability can change. Sold-out items are marked below.
+                </p>
               </div>
-            </div>
-          </div>
-        </section>
+
+              {hasMenuItems ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {MENU_CATEGORIES.map(({ key, label }) => {
+                    const items = menu[key] || [];
+
+                    if (items.length === 0) return null;
+
+                    return (
+                      <div
+                        key={key}
+                        className="rounded-2xl bg-white border border-stone-200 p-5 shadow-sm"
+                      >
+                        <h3 className="font-black text-lg text-rose-950 mb-4">
+                          {label}
+                        </h3>
+
+                        <div className="space-y-3">
+                          {items.map((item) => {
+                            const soldOut = soldOutList.includes(item);
+
+                            return (
+                              <div
+                                key={item}
+                                className="flex items-center justify-between gap-3"
+                              >
+                                <span
+                                  className={`text-sm font-medium ${
+                                    soldOut
+                                      ? "text-stone-400 line-through"
+                                      : "text-stone-700"
+                                  }`}
+                                >
+                                  {item}
+                                </span>
+
+                                {soldOut ? (
+                                  <span className="text-[10px] uppercase font-bold rounded-full bg-red-50 border border-red-200 px-2 py-1 text-red-700">
+                                    Sold Out
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] uppercase font-bold rounded-full bg-emerald-50 border border-emerald-200 px-2 py-1 text-emerald-700">
+                                    Available
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-white border border-stone-200 p-8 text-center text-stone-500">
+                  The menu is being prepared. Check back soon!
+                </div>
+              )}
+            </section>
+
+            {/* CUSTOMER REMINDER */}
+            <section className="rounded-3xl bg-rose-950 text-white p-6 sm:p-8">
+              <div className="flex items-start gap-4">
+                <Info className="w-6 h-6 text-amber-300 shrink-0 mt-1" />
+
+                <div>
+                  <h2 className="text-xl font-black">
+                    A Few Things to Know
+                  </h2>
+
+                  <p className="text-sm text-rose-100 mt-2 leading-relaxed">
+                    {saleInfo.location || "Local Pickup Only"}. Payments
+                    accepted:{" "}
+                    {saleInfo.paymentMethods || "Cash • Cash App • Zelle"}.
+                  </p>
+
+                  {saleInfo.contact && (
+                    <p className="text-sm text-rose-200 mt-2">
+                      {saleInfo.contact}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </section>
+          </>
+        )}
       </main>
+
+      {/* FOOTER */}
+      <footer className="bg-stone-950 text-stone-400 mt-12">
+        <div className="max-w-6xl mx-auto px-5 py-8 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <Utensils className="w-4 h-4 text-amber-400" />
+            <span className="text-sm font-bold text-stone-200">
+              LOV Plate Sale
+            </span>
+          </div>
+
+          <p className="text-xs text-center">
+            Good food. Good people. Made with care.
+          </p>
+
+          <Link
+            href="/admin"
+            className="text-xs font-semibold hover:text-white transition"
+          >
+            Staff Access
+          </Link>
+        </div>
+      </footer>
     </div>
   );
 }

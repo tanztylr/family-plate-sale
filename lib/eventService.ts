@@ -5,8 +5,7 @@ import {
   getDocs,
   query,
   where,
-  writeBatch,
-  updateDoc,
+  runTransaction,
 } from "firebase/firestore";
 
 import { db } from "./firebase";
@@ -19,6 +18,7 @@ import {
 
 import { EVENTS_COLLECTION } from "./eventFirestore";
 
+// CREATE EVENT
 export async function createSaleEvent(
   name: string,
   menu: MenuData,
@@ -49,22 +49,43 @@ export async function createSaleEvent(
     nextOrderNumber: 101,
   };
 
-  await writeBatch(db).set(eventRef, event).commit();
+  if (status === "active") {
+    const activeEvents = await getDocs(
+      query(
+        collection(db, EVENTS_COLLECTION),
+        where("status", "==", "active")
+      )
+    );
+
+    if (!activeEvents.empty) {
+      throw new Error(
+        "Another sale is already active. Close it before starting a new sale."
+      );
+    }
+  }
+
+  await runTransaction(db, async (transaction) => {
+    transaction.set(eventRef, event);
+  });
 
   return eventRef.id;
 }
 
+// GET ALL EVENTS
 export async function getSaleEvents(): Promise<SaleEvent[]> {
   const snapshot = await getDocs(
     collection(db, EVENTS_COLLECTION)
   );
 
-  return snapshot.docs.map((item) => ({
-    ...item.data(),
-    id: item.id,
-  })) as SaleEvent[];
+  return snapshot.docs
+    .map((item) => ({
+      ...item.data(),
+      id: item.id,
+    }) as SaleEvent)
+    .sort((a, b) => b.createdAt - a.createdAt);
 }
 
+// GET ACTIVE EVENT
 export async function getActiveSaleEvent(): Promise<SaleEvent | null> {
   const activeQuery = query(
     collection(db, EVENTS_COLLECTION),
@@ -75,17 +96,44 @@ export async function getActiveSaleEvent(): Promise<SaleEvent | null> {
 
   if (snapshot.empty) return null;
 
+  if (snapshot.size > 1) {
+    throw new Error(
+      "Multiple active sales detected. Resolve the event statuses before continuing."
+    );
+  }
+
   return {
     ...snapshot.docs[0].data(),
     id: snapshot.docs[0].id,
   } as SaleEvent;
 }
 
+// UPDATE EVENT STATUS
 export async function updateSaleEventStatus(
   eventId: string,
   status: SaleEventStatus
 ): Promise<void> {
   const eventRef = doc(db, EVENTS_COLLECTION, eventId);
+
+  if (status === "active") {
+    const activeEvents = await getDocs(
+      query(
+        collection(db, EVENTS_COLLECTION),
+        where("status", "==", "active")
+      )
+    );
+
+    const anotherActiveEvent = activeEvents.docs.some(
+      (item) => item.id !== eventId
+    );
+
+    if (anotherActiveEvent) {
+      throw new Error(
+        "Another sale is already active. Close that sale before activating this one."
+      );
+    }
+  }
+
   const now = Date.now();
 
   const updates: Record<string, unknown> = {
@@ -97,5 +145,7 @@ export async function updateSaleEventStatus(
   if (status === "closed") updates.closedAt = now;
   if (status === "archived") updates.archivedAt = now;
 
-  await updateDoc(eventRef, updates);
+  await runTransaction(db, async (transaction) => {
+    transaction.update(eventRef, updates);
+  });
 }
