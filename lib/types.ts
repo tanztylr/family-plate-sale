@@ -96,3 +96,44 @@ export interface SaleInfo {
   paymentMethods: string;
   note: string;
 }
+export type SaleEventStatus =
+  | "draft"
+  | "active"
+  | "closed"
+  | "archived";
+
+export interface FoodLibraryItem {
+  id: string;
+  name: string;
+  category: "meat" | "side" | "bread" | "dessert" | "drink";
+  active: boolean;
+  createdAt: number;
+  updatedAt?: number;
+}
+
+export interface SaleEvent {
+  id: string;
+  name: string;
+  status: SaleEventStatus;
+
+  // Event-specific menu and sale details
+  menu: MenuData;
+  saleInfo: SaleInfo;
+
+  // Event tracking
+  createdAt: number;
+  updatedAt: number;
+  startedAt?: number;
+  closedAt?: number;
+  archivedAt?: number;
+
+  // Order numbering belongs to each event
+  nextOrderNumber: number;
+}
+
+export interface EventOrder extends Order {
+  eventId: string;
+
+  // Preserve the original sale details for historical accuracy
+  eventName: string;
+}
