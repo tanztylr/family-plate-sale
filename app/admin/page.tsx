@@ -353,7 +353,35 @@ const handleSaveOrder = async (
     link.click();
     document.body.removeChild(link);
   };
+  const handleExportBackup = () => {
+    const backup = {
+      format: "family-plate-sale-backup",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      orders,
+      menu,
+      saleInfo,
+    };
 
+    const blob = new Blob([JSON.stringify(backup, null, 2)], {
+      type: "application/json",
+    });
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `lov-plate-sale-backup-${new Date()
+      .toISOString()
+      .slice(0, 10)}.json`;
+
+    document.body.appendChild(link);
+link.click();
+document.body.removeChild(link);
+
+window.setTimeout(() => {
+  URL.revokeObjectURL(url);
+}, 1000);
+  };
   // --- FILTERED ORDERS FOR ALL-ORDERS TAB ---
   const filteredOrderList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -443,14 +471,25 @@ const handleSaveOrder = async (
               <Settings className="w-4 h-4" />
             </button>
 
-            <button
-              type="button"
-              onClick={handleExportCSV}
-              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-stone-900/80 hover:bg-stone-800 border border-stone-700 text-xs font-bold text-stone-200"
-            >
-              <Download className="w-4 h-4" />
-              <span className="hidden sm:inline">Export CSV</span>
-            </button>
+            <div className="flex items-center gap-2">
+  <button
+    type="button"
+    onClick={handleExportCSV}
+    className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-stone-900/80 hover:bg-stone-800 border border-stone-700 text-xs font-bold text-stone-200"
+  >
+    <Download className="w-4 h-4" />
+    <span className="hidden sm:inline">Export CSV</span>
+  </button>
+
+  <button
+    type="button"
+    onClick={handleExportBackup}
+    className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-emerald-900/80 hover:bg-emerald-800 border border-emerald-700 text-xs font-bold text-emerald-200"
+  >
+    <Download className="w-4 h-4" />
+    <span className="hidden sm:inline">Backup JSON</span>
+  </button>
+</div>
 
             <button
               type="button"
