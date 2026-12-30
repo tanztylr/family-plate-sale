@@ -6,6 +6,7 @@ import {
   query,
   where,
   writeBatch,
+  updateDoc,
 } from "firebase/firestore";
 
 import { db } from "./firebase";
@@ -16,10 +17,7 @@ import {
   SaleInfo,
 } from "./types";
 
-import {
-  EVENTS_COLLECTION,
-  FOOD_LIBRARY_COLLECTION,
-} from "./eventFirestore";
+import { EVENTS_COLLECTION } from "./eventFirestore";
 
 export async function createSaleEvent(
   name: string,
@@ -28,6 +26,7 @@ export async function createSaleEvent(
   status: SaleEventStatus = "draft"
 ): Promise<string> {
   const eventRef = doc(collection(db, EVENTS_COLLECTION));
+  const now = Date.now();
 
   const event: SaleEvent = {
     id: eventRef.id,
@@ -45,8 +44,8 @@ export async function createSaleEvent(
       pricing: { ...menu.pricing },
     },
     saleInfo: { ...saleInfo },
-    createdAt: Date.now(),
-    updatedAt: Date.now(),
+    createdAt: now,
+    updatedAt: now,
     nextOrderNumber: 101,
   };
 
@@ -87,17 +86,16 @@ export async function updateSaleEventStatus(
   status: SaleEventStatus
 ): Promise<void> {
   const eventRef = doc(db, EVENTS_COLLECTION, eventId);
+  const now = Date.now();
 
   const updates: Record<string, unknown> = {
     status,
-    updatedAt: Date.now(),
+    updatedAt: now,
   };
 
-  if (status === "active") updates.startedAt = Date.now();
-  if (status === "closed") updates.closedAt = Date.now();
-  if (status === "archived") updates.archivedAt = Date.now();
-
-  const { updateDoc } = await import("firebase/firestore");
+  if (status === "active") updates.startedAt = now;
+  if (status === "closed") updates.closedAt = now;
+  if (status === "archived") updates.archivedAt = now;
 
   await updateDoc(eventRef, updates);
 }
