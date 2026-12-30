@@ -8,9 +8,14 @@ import {
   Save,
   ArrowLeft,
   ArchiveRestore,
+  ClipboardList,
 } from "lucide-react";
 
 import { db } from "../../lib/firebase";
+import {
+  previewLegacySaleMigration,
+  migrateLegacySale,
+} from "../../lib/eventMigration";
 import MenuConfigPanel from "./MenuConfigPanel";
 
 import {
@@ -33,6 +38,7 @@ interface EventManagementPanelProps {
   onCloseEvent: (eventId: string) => Promise<void>;
   onArchiveEvent: (eventId: string) => Promise<void>;
   onDuplicateEvent: (event: SaleEvent) => Promise<void>;
+  onViewOrders: (event: SaleEvent) => void;
 }
 
 const STATUS_LABELS: Record<SaleEventStatus, string> = {
@@ -51,8 +57,22 @@ export default function EventManagementPanel({
   onCloseEvent,
   onArchiveEvent,
   onDuplicateEvent,
+  onViewOrders,
 }: EventManagementPanelProps) {
   const [localEvents, setLocalEvents] = useState(events);
+
+  const [migrationPreview, setMigrationPreview] = useState<{
+    ready: boolean;
+    legacyOrderCount: number;
+    alreadyMigratedCount: number;
+    remainingToCopy: number;
+    eventAlreadyExists: boolean;
+  } | null>(null);
+
+  const [migrationLoading, setMigrationLoading] = useState(false);
+  const [migrationRunning, setMigrationRunning] = useState(false);
+  const [migrationMessage, setMigrationMessage] = useState("");
+
   const [eventName, setEventName] = useState("");
   const [creating, setCreating] = useState(false);
   const [processingId, setProcessingId] = useState<string | null>(null);
@@ -82,6 +102,69 @@ export default function EventManagementPanel({
     (event) => event.id === editingEventId
   );
 
+  // PREVIEW LEGACY V2 MIGRATION
+  const handlePreviewMigration = async () => {
+    setMigrationLoading(true);
+    setMigrationMessage("");
+
+    try {
+      const preview = await previewLegacySaleMigration();
+      setMigrationPreview(preview);
+    } catch (err) {
+      setMigrationMessage(
+        err instanceof Error
+          ? err.message
+          : "Unable to preview the legacy sale data."
+      );
+    } finally {
+      setMigrationLoading(false);
+    }
+  };
+
+  // RUN LEGACY V2 MIGRATION
+  const handleRunMigration = async () => {
+    if (!migrationPreview?.ready) return;
+
+    const confirmed = window.confirm(
+      `This will copy ${migrationPreview.remainingToCopy} remaining V2 orders into a new Draft event. Your original V2 data will not be deleted or changed. Continue?`
+    );
+
+    if (!confirmed) return;
+
+    setMigrationRunning(true);
+    setMigrationMessage("");
+
+    try {
+      const eventId = await migrateLegacySale();
+
+      const updatedPreview = await previewLegacySaleMigration();
+
+      setMigrationPreview(updatedPreview);
+
+      if (
+        !updatedPreview.eventAlreadyExists ||
+        updatedPreview.remainingToCopy > 0
+      ) {
+        setMigrationMessage(
+          `Migration ran, but verification is incomplete. Event ID: ${eventId}. Please do not run the import again yet.`
+        );
+      } else {
+        setMigrationMessage(
+          `Migration completed and verified. Event ID: ${eventId}. ${updatedPreview.alreadyMigratedCount} orders imported. Refresh the page to see the event in All Events.`
+        );
+      }
+    } catch (err) {
+      setMigrationMessage(
+        err instanceof Error
+          ? `Migration failed: ${err.message}`
+          : "The migration could not be completed."
+      );
+    } finally {
+      setMigrationRunning(false);
+    }
+  };
+
+  // CREATE EVENT
   async function handleCreateEvent(
     e: React.FormEvent<HTMLFormElement>
   ) {
@@ -113,6 +196,7 @@ export default function EventManagementPanel({
     }
   }
 
+  // GENERAL EVENT ACTION
   async function handleAction(
     eventId: string,
     action: () => Promise<void>,
@@ -136,6 +220,7 @@ export default function EventManagementPanel({
     }
   }
 
+  // UNARCHIVE EVENT
   async function handleUnarchive(event: SaleEvent) {
     const confirmed = window.confirm(
       `Unarchive "${event.name}"? It will be restored to Closed Events. Its historical orders and records will remain intact.`
@@ -169,12 +254,14 @@ export default function EventManagementPanel({
     );
   }
 
+  // OPEN DRAFT EDITOR
   function openDraftEditor(event: SaleEvent) {
     if (event.status !== "draft") return;
 
     setEditingEventId(event.id);
     setEditName(event.name);
     setEditSaleInfo({ ...event.saleInfo });
+
     setEditMenu({
       ...event.menu,
       meats: [...event.menu.meats],
@@ -193,6 +280,7 @@ export default function EventManagementPanel({
     setSuccess("");
   }
 
+  // CLOSE DRAFT EDITOR
   function closeDraftEditor() {
     setEditingEventId(null);
     setEditName("");
@@ -201,7 +289,10 @@ export default function EventManagementPanel({
     setError("");
   }
 
-  async function handleSaveDetails(e: React.FormEvent<HTMLFormElement>) {
+  // SAVE EVENT DETAILS
+  async function handleSaveDetails(
+    e: React.FormEvent<HTMLFormElement>
+  ) {
     e.preventDefault();
 
     if (!editingEvent || !editSaleInfo) return;
@@ -249,6 +340,7 @@ export default function EventManagementPanel({
     }
   }
 
+  // SAVE EVENT MENU
   async function handleSaveMenu(updatedMenu: MenuData) {
     if (!editingEvent) return;
 
@@ -287,6 +379,7 @@ export default function EventManagementPanel({
     }
   }
 
+  // EVENT STATUS STYLING
   function getStatusStyle(status: SaleEventStatus) {
     switch (status) {
       case "active":
@@ -502,6 +595,7 @@ export default function EventManagementPanel({
     );
   }
 
+  // MAIN EVENT MANAGEMENT VIEW
   return (
     <div className="space-y-6">
       <div>
@@ -526,7 +620,83 @@ export default function EventManagementPanel({
         </div>
       )}
 
-      <section className="rounded-xl border border-gray-200 bg-white p-5">
+      {/* V2 DATA MIGRATION */}
+      <section className="rounded-xl border border-gray-300 bg-white p-5 text-gray-900">
+        <h3 className="text-lg font-semibold text-gray-900">
+          Import Previous V2 Sales
+        </h3>
+
+        <p className="mt-1 text-sm text-gray-600">
+          Preview your existing V2 sale settings and orders before
+          importing them into the new event system.
+        </p>
+
+        <button
+          type="button"
+          onClick={handlePreviewMigration}
+          disabled={migrationLoading || migrationRunning}
+          className="mt-4 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+        >
+          {migrationLoading
+            ? "Checking V2 Data..."
+            : "Preview Old Sales Data"}
+        </button>
+
+        {migrationPreview && (
+          <div className="mt-4 space-y-2 rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm text-gray-800">
+            <p>
+              <strong>V2 Settings Found:</strong>{" "}
+              {migrationPreview.ready ? "Yes" : "No"}
+            </p>
+
+            <p>
+              <strong>Original Orders:</strong>{" "}
+              {migrationPreview.legacyOrderCount}
+            </p>
+
+            <p>
+              <strong>Already Imported:</strong>{" "}
+              {migrationPreview.alreadyMigratedCount}
+            </p>
+
+            <p>
+              <strong>Orders Remaining:</strong>{" "}
+              {migrationPreview.remainingToCopy}
+            </p>
+
+            <p>
+              <strong>Migration Event Exists:</strong>{" "}
+              {migrationPreview.eventAlreadyExists ? "Yes" : "No"}
+            </p>
+
+            {migrationPreview.ready && (
+              <button
+                type="button"
+                onClick={handleRunMigration}
+                disabled={
+                  migrationRunning ||
+                  migrationLoading ||
+                  migrationPreview.remainingToCopy === 0
+                }
+                className="mt-3 rounded-lg bg-green-600 px-4 py-2 font-medium text-white hover:bg-green-700 disabled:opacity-50"
+              >
+                {migrationRunning
+                  ? "Importing..."
+                  : "Import V2 Sales Data"}
+              </button>
+            )}
+          </div>
+        )}
+
+        {migrationMessage && (
+          <p className="mt-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-800">
+            {migrationMessage}
+          </p>
+        )}
+      </section>
+
+      {/* CURRENT SALE */}
+      <section className="rounded-xl border border-gray-300 bg-white p-5 text-gray-900">
         <h3 className="text-lg font-semibold text-gray-900">
           Current Sale
         </h3>
@@ -577,6 +747,7 @@ export default function EventManagementPanel({
         )}
       </section>
 
+      {/* CREATE NEW EVENT */}
       <section className="rounded-xl border border-gray-200 bg-white p-5">
         <h3 className="text-lg font-semibold text-gray-900">
           Create New Event
@@ -610,13 +781,15 @@ export default function EventManagementPanel({
         </form>
       </section>
 
+      {/* ALL EVENTS */}
       <section className="rounded-xl border border-gray-200 bg-white p-5">
         <div className="mb-4">
           <h3 className="text-lg font-semibold text-gray-900">
             All Events
           </h3>
           <p className="text-sm text-gray-500">
-            {localEvents.length} total event{localEvents.length === 1 ? "" : "s"}
+            {localEvents.length} total event
+            {localEvents.length === 1 ? "" : "s"}
           </p>
         </div>
 
@@ -655,6 +828,16 @@ export default function EventManagementPanel({
                   </div>
 
                   <div className="flex flex-wrap gap-2">
+                    {/* VIEW EVENT ORDERS */}
+                    <button
+                      type="button"
+                      onClick={() => onViewOrders(event)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                    >
+                      <ClipboardList className="w-3.5 h-3.5" />
+                      View Orders
+                    </button>
+
                     {event.status === "draft" && (
                       <button
                         type="button"
@@ -738,7 +921,9 @@ export default function EventManagementPanel({
                         className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50"
                       >
                         <ArchiveRestore className="w-3.5 h-3.5" />
-                        {isProcessing ? "Unarchiving..." : "Unarchive"}
+                        {isProcessing
+                          ? "Unarchiving..."
+                          : "Unarchive"}
                       </button>
                     )}
                   </div>

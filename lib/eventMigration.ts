@@ -28,6 +28,36 @@ const LEGACY_EVENT_ID = "legacy-lov-plate-sale";
 const BATCH_LIMIT = 450;
 const MIGRATION_TIMESTAMP = 0;
 
+/**
+ * Removes undefined values before sending data to Firestore.
+ * Recursively handles nested objects and arrays.
+ */
+function removeUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) =>
+      item === undefined ? null : removeUndefined(item)
+    ) as T;
+  }
+
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    Object.getPrototypeOf(value) === Object.prototype
+  ) {
+    const cleaned: Record<string, unknown> = {};
+
+    for (const [key, item] of Object.entries(value)) {
+      if (item !== undefined) {
+        cleaned[key] = removeUndefined(item);
+      }
+    }
+
+    return cleaned as T;
+  }
+
+  return value;
+}
+
 export async function migrateLegacySale(): Promise<string> {
   const eventRef = doc(db, EVENTS_COLLECTION, LEGACY_EVENT_ID);
 
@@ -92,7 +122,7 @@ export async function migrateLegacySale(): Promise<string> {
       nextOrderNumber,
     };
 
-    await setDoc(eventRef, event);
+    await setDoc(eventRef, removeUndefined(event));
   }
 
   // Find orders already copied so retries do not duplicate them.
@@ -154,7 +184,7 @@ export async function migrateLegacySale(): Promise<string> {
         order.id
       );
 
-      batch.set(destinationRef, order);
+      batch.set(destinationRef, removeUndefined(order));
     });
 
     await batch.commit();
@@ -185,14 +215,16 @@ export async function previewLegacySaleMigration() {
     collection(db, EVENTS_COLLECTION, LEGACY_EVENT_ID, "orders")
   );
 
+  const existingOrderIds = new Set(
+    existingOrders.docs.map((order) => order.id)
+  );
+
   return {
     ready: menu.exists() && saleInfo.exists(),
     legacyOrderCount: legacyOrders.size,
     alreadyMigratedCount: existingOrders.size,
     remainingToCopy: legacyOrders.docs.filter(
-      (order) => !existingOrders.docs.some(
-        (existing) => existing.id === order.id
-      )
+      (order) => !existingOrderIds.has(order.id)
     ).length,
     eventAlreadyExists: existingEvent.exists(),
   };

@@ -17,7 +17,6 @@ import {
   Plus,
   CheckCircle2,
   Clock,
-  DollarSign,
   ClipboardList,
   Trash2,
   Edit3,
@@ -96,6 +95,12 @@ export default function AdminPlateSaleDashboard() {
   const [events, setEvents] = useState<SaleEvent[]>([]);
   const [activeEvent, setActiveEvent] = useState<SaleEvent | null>(null);
 
+  // A separately selected event for viewing historical orders.
+  const [viewingEvent, setViewingEvent] = useState<SaleEvent | null>(null);
+
+  // The event whose orders are currently being displayed.
+  const orderEvent = viewingEvent || activeEvent;
+
   const [loading, setLoading] = useState(true);
   const [eventsLoading, setEventsLoading] = useState(true);
 
@@ -162,9 +167,10 @@ export default function AdminPlateSaleDashboard() {
     };
   }, [user]);
 
-  // LOAD ACTIVE EVENT ORDERS AND SETTINGS
+  // LOAD THE SELECTED EVENT'S ORDERS AND SETTINGS
+  // This can be the active event or a historical event being viewed.
   useEffect(() => {
-    if (!user || !activeEvent) {
+    if (!user || !orderEvent) {
       setOrders([]);
       setMenu(INITIAL_MENU);
       setSaleInfo(INITIAL_SALE_INFO);
@@ -172,12 +178,16 @@ export default function AdminPlateSaleDashboard() {
       return;
     }
 
+    const eventToLoad = orderEvent;
+    const eventId = eventToLoad.id;
+    const isHistoricalView = viewingEvent?.id === eventId;
+
     setLoading(true);
 
     const eventOrdersRef = collection(
       db,
       "events",
-      activeEvent.id,
+      eventId,
       "orders"
     );
 
@@ -207,7 +217,7 @@ export default function AdminPlateSaleDashboard() {
       }
     );
 
-    const eventDocRef = doc(db, "events", activeEvent.id);
+    const eventDocRef = doc(db, "events", eventId);
 
     const unsubEvent = onSnapshot(
       eventDocRef,
@@ -219,7 +229,13 @@ export default function AdminPlateSaleDashboard() {
           id: snapshot.id,
         } as SaleEvent;
 
-        setActiveEvent(updatedEvent);
+        // Update the selected event without replacing the active event
+        // with a historical event.
+        if (isHistoricalView) {
+          setViewingEvent(updatedEvent);
+        } else {
+          setActiveEvent(updatedEvent);
+        }
 
         const data = updatedEvent.menu;
 
@@ -253,7 +269,7 @@ export default function AdminPlateSaleDashboard() {
       unsubOrders();
       unsubEvent();
     };
-  }, [user, activeEvent?.id]);
+  }, [user, activeEvent?.id, viewingEvent?.id]);
 
   // EVENT MANAGEMENT
   const refreshEvents = async () => {
@@ -279,6 +295,8 @@ export default function AdminPlateSaleDashboard() {
   const handleActivateEvent = async (eventId: string) => {
     await updateSaleEventStatus(eventId, "active");
     await refreshEvents();
+
+    setViewingEvent(null);
     setActiveTab("dashboard");
   };
 
@@ -303,6 +321,25 @@ export default function AdminPlateSaleDashboard() {
     await refreshEvents();
   };
 
+  // OPEN AN EVENT'S ORDERS
+  const handleViewOrders = (event: SaleEvent) => {
+    setViewingEvent(event);
+    setActiveTab("orders");
+    setSearchQuery("");
+    setOrderListFilter("all");
+    setSortBy("oldest");
+    setIsOrderModalOpen(false);
+    setEditingOrder(null);
+  };
+
+  // RETURN TO THE ACTIVE SALE CONTEXT
+  const returnToActiveSale = (tab: DashboardTab) => {
+    setViewingEvent(null);
+    setActiveTab(tab);
+    setSearchQuery("");
+    setOrderListFilter("all");
+  };
+
   // EVENT ORDER NUMBERING
   const getNextOrderNumber = () => {
     if (orders.length === 0) {
@@ -321,8 +358,8 @@ export default function AdminPlateSaleDashboard() {
     orderData: Omit<Order, "id" | "orderNumber" | "createdAt">,
     existingId?: string
   ) => {
-    if (!activeEvent) {
-      throw new Error("There is no active sale event.");
+    if (!activeEvent || viewingEvent) {
+      throw new Error("Orders can only be changed in the active sale.");
     }
 
     try {
@@ -400,7 +437,7 @@ export default function AdminPlateSaleDashboard() {
     orderId: string,
     newStatus: FulfillmentStatus
   ) => {
-    if (!activeEvent) return;
+    if (!activeEvent || viewingEvent) return;
 
     await updateDoc(
       doc(db, "events", activeEvent.id, "orders", orderId),
@@ -418,7 +455,7 @@ export default function AdminPlateSaleDashboard() {
     amountPaid: number,
     method: PaymentMethod
   ) => {
-    if (!activeEvent) return;
+    if (!activeEvent || viewingEvent) return;
 
     const paymentStatus = derivePaymentStatus(
       order.totalAmount,
@@ -439,7 +476,7 @@ export default function AdminPlateSaleDashboard() {
 
   // DELETE ORDER
   const handleDeleteOrder = async (order: Order) => {
-    if (!activeEvent) return;
+    if (!activeEvent || viewingEvent) return;
 
     const confirmed = window.confirm(
       `Delete Order #${order.orderNumber} for ${order.customerName}?`
@@ -454,7 +491,7 @@ export default function AdminPlateSaleDashboard() {
 
   // SAVE EVENT MENU
   const handleSaveMenu = async (updatedMenu: MenuData) => {
-    if (!activeEvent) return;
+    if (!activeEvent || viewingEvent) return;
 
     await updateDoc(doc(db, "events", activeEvent.id), {
       menu: updatedMenu,
@@ -468,7 +505,7 @@ export default function AdminPlateSaleDashboard() {
   const handleSaveSaleInfo = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!activeEvent) return;
+    if (!activeEvent || viewingEvent) return;
 
     try {
       await updateDoc(doc(db, "events", activeEvent.id), {
@@ -486,6 +523,8 @@ export default function AdminPlateSaleDashboard() {
 
   // CSV EXPORT
   const handleExportCSV = () => {
+    if (!activeEvent || viewingEvent) return;
+
     const headers = [
       "Order #",
       "Customer",
@@ -570,6 +609,8 @@ export default function AdminPlateSaleDashboard() {
 
   // JSON BACKUP
   const handleExportBackup = () => {
+    if (!activeEvent || viewingEvent) return;
+
     const backup = {
       format: "family-plate-sale-backup",
       version: 2,
@@ -700,7 +741,9 @@ export default function AdminPlateSaleDashboard() {
               </div>
 
               <p className="text-xs text-rose-200/80">
-                {activeEvent
+                {viewingEvent
+                  ? `Historical Orders: ${viewingEvent.name}`
+                  : activeEvent
                   ? activeEvent.name
                   : "Sale Management"}
               </p>
@@ -708,7 +751,7 @@ export default function AdminPlateSaleDashboard() {
           </div>
 
           <div className="flex items-center gap-2">
-            {activeEvent && (
+            {activeEvent && !viewingEvent && (
               <>
                 <button
                   type="button"
@@ -760,7 +803,7 @@ export default function AdminPlateSaleDashboard() {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => setActiveTab("dashboard")}
+              onClick={() => returnToActiveSale("dashboard")}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-extrabold ${
                 activeTab === "dashboard"
                   ? "bg-rose-700 text-white shadow"
@@ -773,7 +816,7 @@ export default function AdminPlateSaleDashboard() {
 
             <button
               type="button"
-              onClick={() => setActiveTab("events")}
+              onClick={() => returnToActiveSale("events")}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-extrabold ${
                 activeTab === "events"
                   ? "bg-rose-700 text-white shadow"
@@ -785,37 +828,37 @@ export default function AdminPlateSaleDashboard() {
             </button>
 
             {activeEvent && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("fulfillment")}
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-extrabold ${
-                    activeTab === "fulfillment"
-                      ? "bg-rose-700 text-white shadow"
-                      : "bg-stone-950 text-stone-300 hover:bg-stone-800"
-                  }`}
-                >
-                  <Clock className="w-4 h-4" />
-                  Kitchen & Fulfillment
-                </button>
+              <button
+                type="button"
+                onClick={() => returnToActiveSale("fulfillment")}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-extrabold ${
+                  activeTab === "fulfillment"
+                    ? "bg-rose-700 text-white shadow"
+                    : "bg-stone-950 text-stone-300 hover:bg-stone-800"
+                }`}
+              >
+                <Clock className="w-4 h-4" />
+                Kitchen & Fulfillment
+              </button>
+            )}
 
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("orders")}
-                  className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-extrabold ${
-                    activeTab === "orders"
-                      ? "bg-rose-700 text-white shadow"
-                      : "bg-stone-950 text-stone-300 hover:bg-stone-800"
-                  }`}
-                >
-                  <ClipboardList className="w-4 h-4" />
-                  All Orders & Payments
-                </button>
-              </>
+            {orderEvent && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("orders")}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-extrabold ${
+                  activeTab === "orders"
+                    ? "bg-rose-700 text-white shadow"
+                    : "bg-stone-950 text-stone-300 hover:bg-stone-800"
+                }`}
+              >
+                <ClipboardList className="w-4 h-4" />
+                {viewingEvent ? "Historical Orders" : "All Orders & Payments"}
+              </button>
             )}
           </div>
 
-          {activeEvent &&
+          {orderEvent &&
             (activeTab === "fulfillment" || activeTab === "orders") && (
               <div className="relative w-full md:w-72">
                 <Search className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -842,11 +885,12 @@ export default function AdminPlateSaleDashboard() {
             onCloseEvent={handleCloseEvent}
             onArchiveEvent={handleArchiveEvent}
             onDuplicateEvent={handleDuplicateEvent}
+            onViewOrders={handleViewOrders}
           />
         )}
 
-        {/* NO ACTIVE SALE */}
-        {!activeEvent && activeTab !== "events" && (
+        {/* NO ACTIVE OR SELECTED EVENT */}
+        {!orderEvent && activeTab !== "events" && (
           <div className="rounded-2xl border border-amber-800/60 bg-stone-900 p-8 text-center space-y-3">
             <AlertCircle className="w-10 h-10 text-amber-400 mx-auto" />
 
@@ -861,12 +905,12 @@ export default function AdminPlateSaleDashboard() {
             </p>
 
             <p className="text-sm text-stone-400">
-              Use Manage Orders above to access sale management.
+              You can also view historical orders from Sale Events.
             </p>
 
             <button
               type="button"
-              onClick={() => setActiveTab("events")}
+              onClick={() => returnToActiveSale("events")}
               className="inline-flex items-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-500 px-5 py-2.5 text-sm font-bold text-white"
             >
               <CalendarDays className="w-4 h-4" />
@@ -876,7 +920,7 @@ export default function AdminPlateSaleDashboard() {
         )}
 
         {/* CUSTOMER-FACING DASHBOARD */}
-        {activeEvent && activeTab === "dashboard" && (
+        {activeEvent && !viewingEvent && activeTab === "dashboard" && (
           <div className="space-y-6">
             {/* BUSINESS IDENTITY AND SALE INFORMATION */}
             <section className="rounded-3xl border border-rose-900/60 bg-gradient-to-br from-rose-950 via-stone-900 to-stone-950 p-6 sm:p-8">
@@ -1138,8 +1182,8 @@ export default function AdminPlateSaleDashboard() {
           </div>
         )}
 
-        {/* FULFILLMENT */}
-        {activeEvent && activeTab === "fulfillment" && (
+        {/* FULFILLMENT - ACTIVE EVENT ONLY */}
+        {activeEvent && !viewingEvent && activeTab === "fulfillment" && (
           loading ? (
             <div className="rounded-xl border border-stone-800 bg-stone-900 p-8 text-center text-stone-300">
               Loading current sale...
@@ -1158,14 +1202,36 @@ export default function AdminPlateSaleDashboard() {
           )
         )}
 
-        {/* ALL ORDERS AND PAYMENTS */}
-        {activeEvent && activeTab === "orders" && (
+        {/* ALL ORDERS AND PAYMENTS - ACTIVE OR HISTORICAL EVENT */}
+        {orderEvent && activeTab === "orders" && (
           loading ? (
             <div className="rounded-xl border border-stone-800 bg-stone-900 p-8 text-center text-stone-300">
-              Loading current sale...
+              Loading {viewingEvent ? "historical" : "current"} sale orders...
             </div>
           ) : (
             <section className="space-y-4">
+              {viewingEvent && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-800/60 bg-amber-950/30 p-4">
+                  <div>
+                    <p className="font-bold text-amber-200">
+                      Historical Event: {viewingEvent.name}
+                    </p>
+                    <p className="mt-1 text-xs text-amber-100/70">
+                      Read-only view. Historical orders cannot be edited,
+                      deleted, or marked paid from this screen.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => returnToActiveSale("events")}
+                    className="rounded-lg border border-amber-700 px-3 py-2 text-xs font-bold text-amber-200 hover:bg-amber-900/40"
+                  >
+                    Back to Events
+                  </button>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap gap-1.5">
                   {(
@@ -1291,42 +1357,47 @@ export default function AdminPlateSaleDashboard() {
                             )}
                           </div>
 
-                          {order.paymentStatus !== "paid" && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleQuickPayment(
-                                  order,
-                                  order.totalAmount,
-                                  order.paymentMethod || "Cash"
-                                )
-                              }
-                              className="px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-xs font-bold text-white"
-                            >
-                              Mark Paid
-                            </button>
+                          {/* ACTIONS ARE ONLY AVAILABLE FOR THE ACTIVE SALE */}
+                          {!viewingEvent && (
+                            <>
+                              {order.paymentStatus !== "paid" && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleQuickPayment(
+                                      order,
+                                      order.totalAmount,
+                                      order.paymentMethod || "Cash"
+                                    )
+                                  }
+                                  className="px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-xs font-bold text-white"
+                                >
+                                  Mark Paid
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingOrder(order);
+                                  setIsOrderModalOpen(true);
+                                }}
+                                className="p-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-stone-200"
+                                title="Edit Order"
+                              >
+                                <Edit3 className="w-4 h-4" />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteOrder(order)}
+                                className="p-2 rounded-xl bg-red-950/60 hover:bg-red-900/80 text-red-300"
+                                title="Delete Order"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
                           )}
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingOrder(order);
-                              setIsOrderModalOpen(true);
-                            }}
-                            className="p-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-stone-200"
-                            title="Edit Order"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteOrder(order)}
-                            className="p-2 rounded-xl bg-red-950/60 hover:bg-red-900/80 text-red-300"
-                            title="Delete Order"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
                         </div>
                       </div>
                     );
@@ -1338,8 +1409,8 @@ export default function AdminPlateSaleDashboard() {
         )}
       </main>
 
-      {/* ORDER MODAL */}
-      {activeEvent && (
+      {/* ORDER MODAL - ACTIVE EVENT ONLY */}
+      {activeEvent && !viewingEvent && (
         <OrderFormModal
           isOpen={isOrderModalOpen}
           onClose={() => {
@@ -1352,8 +1423,8 @@ export default function AdminPlateSaleDashboard() {
         />
       )}
 
-      {/* SALE INFORMATION MODAL */}
-      {activeEvent && showSaleInfoModal && (
+      {/* SALE INFORMATION MODAL - ACTIVE EVENT ONLY */}
+      {activeEvent && !viewingEvent && showSaleInfoModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 overflow-y-auto">
           <form
             onSubmit={handleSaveSaleInfo}
